@@ -1,0 +1,45 @@
+#!/usr/bin/env bpftrace
+
+// Created by Javid Rzayev
+
+BEGIN
+{
+    printf("Tracing i915... Hit Ctrl-C to end.\n");
+}
+
+tracepoint:i915:i915_request_add
+{
+    @start[args.ctx, args.seqno] = nsecs;
+    @proc_name[args.ctx, args.seqno] = comm;
+    @pid_id[args.ctx, args.seqno] = pid;
+}
+
+tracepoint:i915:i915_gem_object_create
+{
+    @bytes[comm, pid] = sum(args.size);
+}
+
+tracepoint:dma_fence:dma_fence_signaled
+/@start[(uint64)args.context, args.seqno]/
+{
+    $ctx = (uint64)args.context;
+    $seq = args.seqno;
+
+    $dur_us = (nsecs - @start[$ctx, $seq]) / 1000;
+    $comm = @proc_name[$ctx, $seq];
+    $pid = @pid_id[$ctx, $seq];
+
+    @hist_us[$comm, $pid] = hist($dur_us);
+    @lat_us[$comm, $pid] = stats($dur_us);
+
+    delete(@start, ($ctx, $seq));
+    delete(@proc_name, ($ctx, $seq));
+    delete(@pid_id, ($ctx, $seq));
+}
+
+END
+{
+    clear(@start);
+    clear(@proc_name);
+    clear(@pid_id);
+}

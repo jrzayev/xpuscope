@@ -1,0 +1,22 @@
+#!/usr/bin/env bpftrace
+
+// Created by Javid Rzayev
+
+BEGIN
+{
+    printf("Tracing vblank... Hit Ctrl-C to end.\n");
+}
+
+tracepoint:drm:drm_vblank_event
+{
+    if (@last_time[args->crtc]) {
+        $interval_us = (uint64)((args->time - @last_time[args->crtc])) / 1000;
+        @interval_us_hist[args->crtc] = lhist($interval_us, 0, 40000, 1000);
+    }
+    @last_time[args->crtc] = args->time;
+}
+
+END
+{
+    clear(@last_time);
+}

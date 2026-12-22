@@ -1,0 +1,32 @@
+#!/usr/bin/env bpftrace
+
+// Created by Javid Rzayev
+
+BEGIN
+{
+    printf("Tracing GEM buffers for ovms... Hit Ctrl-C to end.\n");
+}
+
+tracepoint:i915:i915_gem_object_create
+/comm == "ovms"/
+{
+    @size[args.obj] = args.size;
+    @count[args.size] += 1;
+    @live_bytes += args.size;
+}
+
+tracepoint:i915:i915_gem_object_destroy
+/@size[args.obj]/
+{
+    $size = @size[args.obj];
+
+    @count[$size] -= 1;
+    @live_bytes -= $size;
+
+    delete(@size[args.obj]);
+}
+
+END
+{
+    clear(@size);
+}

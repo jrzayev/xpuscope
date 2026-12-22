@@ -2,7 +2,7 @@
 
 LLM inference on every accelerator of one machine (CPU, Intel iGPU, Intel NPU, and NVIDIA GPU in the cloud), and eBPF tools that show what the kernel drivers do while the model runs.
 
-Work in progress. This first part sets up the inference side on an Intel Core Ultra machine, quantizes a model from its original weights, and measures it on CPU, GPU and NPU with OpenVINO and on CPU and GPU with PyTorch.
+Work in progress. So far: the inference side on an Intel Core Ultra machine (a model quantized from its original weights, measured on CPU, GPU and NPU with OpenVINO and on CPU and GPU with PyTorch), and the first bpftrace tools for the `i915` driver.
 
 ## Tested on
 
@@ -162,7 +162,7 @@ GPU memory and engine time of the server, as counted by the `i915` driver:
 grep -hE 'drm-(driver|total|resident|engine)' /proc/$(pgrep -x ovms)/fdinfo/* | sort -u
 ```
 
-After one 100-token answer it reports 3.5 GB of GPU buffers for a 2.3 GB model, and all the work on the compute engine.
+After one 100-token answer it reports 3.5 GB of GPU buffers for a 2.3 GB model, and all the work on the compute engine. `gem_sizes.bt` below shows where the extra memory goes.
 
 ## Results
 
@@ -200,7 +200,72 @@ What this shows:
 - **NPU** keeps a ~2.6 s first token on every run. It runs with fixed shapes, so the prompt is padded to a fixed length and prefill always processes all of it. It is the slowest here, but these numbers show speed only: energy per token is not measured yet.
 - **The best INT4 variant depends on the device.** On the NPU, group-wise raises the first token from 2.6 s to 4.8 s, so channel-wise is the better choice there. The asymmetric model is the fastest on the GPU and the slowest on the CPU. Answer quality was not compared.
 - **INT4 with OpenVINO is about 5 times faster than the original in PyTorch on the same CPU.** The weights read for every token are about 3.5 times smaller.
-- **PyTorch is slow on this iGPU**: slower than on the CPU, and equally slow with bf16 and fp16, so the data type is not the reason. OpenVINO reaches 21 tok/s on the same GPU. The cause is still open.
+- **PyTorch is slow on this iGPU**: slower than on the CPU, and equally slow with bf16 and fp16, so the data type is not the reason. OpenVINO reaches 21 tok/s on the same GPU. See [PyTorch and OpenVINO on the same GPU](#pytorch-and-openvino-on-the-same-gpu).
+
+## eBPF tools
+
+bpftrace scripts for the `i915` driver. They run until `Ctrl-C` and work on a stock Debian kernel, without `CONFIG_DRM_I915_LOW_LEVEL_TRACEPOINTS`.
+
+| Script | Question it answers |
+|---|---|
+| `bpftrace/intel_i915.bt` | Which process sends jobs to the GPU, how many, and how long each takes from submission to completion |
+| `bpftrace/gem_sizes.bt` | Which GPU buffers `ovms` holds, by size |
+| `bpftrace/drm_vblank.bt` | How regular the vblank signal of each monitor is |
+
+```bash
+sudo bpftrace bpftrace/intel_i915.bt
+```
+
+### GPU jobs per process
+
+One 100-token answer from the inference server, with a normal desktop running next to it:
+
+```
+@lat_us[gnome-shell, 8870]: count 407, average 1601, total 651759
+@lat_us[terminator-rs, 9520]: count 198, average 4171, total 825948
+@lat_us[chrome, 9905]: count 571, average 19184, total 10954084
+@lat_us[ovms, 73574]: count 100, average 41933, total 4193382
+```
+
+- The LLM sends one job per token, about 42 ms each. The total, 4.2 s, is the time of the answer.
+- **The number of jobs is not the load.** The terminal sends twice as many jobs as the LLM and needs a fifth of the time.
+- **Latency is waiting plus work.** Chrome has the largest total, but `fdinfo` shows only 1.5 s of real render time in 10 s, so its jobs mostly wait. The time from submission to completion cannot tell the two apart; `fdinfo` counts only the work.
+- The `gpu_scheduler` tracepoints stay silent: `i915` does not use the DRM scheduler. On this GPU the GuC firmware decides the order of the jobs.
+
+The script pairs `i915_request_add` with `dma_fence_signaled` by fence context and sequence number. `i915_request_retire` is not used as the end of a job, because the driver may retire a request long after the GPU has finished it.
+
+### GPU buffers of the inference server
+
+After loading a 2.28 GB model, `ovms` holds 3.47 GB of buffers. The buffer sizes match the matrices of the model, so the extra 1.19 GB can be named:
+
+| What | Size |
+|---|---|
+| second buffers with weights, for 10 of the 36 layers | 0.50 GB |
+| second copy of the embedding table, which the file stores once | 0.39 GB |
+| 80 buffers of 2 MiB, probably runtime pools | 0.17 GB |
+| size rounding and small buffers | 0.12 GB |
+
+Why exactly 10 layers have a second buffer is not known yet.
+
+### PyTorch and OpenVINO on the same GPU
+
+| | OpenVINO INT4 | PyTorch bf16 |
+|---|---|---|
+| jobs per token | 1 | ~480 |
+| throughput | ~21 tok/s | ~1.2 tok/s |
+
+PyTorch submits every operation separately, but this is not the main reason it is slow: the GPU is busy about 90% of the time. The time goes into the computation itself. oneDNN runs 253 matrix multiplications per token with its optimized `jit:gemm` implementation, not a reference fallback. Why they are slow here is still open.
+
+### Does the LLM disturb the desktop?
+
+`vkcube` for 10 seconds on a 60 Hz monitor, counting new frames with the `intel_pipe_update_end` tracepoint:
+
+| | new frames |
+|---|---|
+| without LLM | 599 |
+| LLM generating | 597 |
+
+No visible effect: the model runs on the compute engine, the desktop on the render engine. A heavy 3D load was not tested. The vblank interval cannot answer this question, because vblank is the clock of the monitor and keeps ticking even when no new frame arrives.
 
 ## Known noise
 
@@ -208,7 +273,7 @@ Every OpenVINO start prints a `hwloc` warning (`intersection without inclusion .
 
 ## Roadmap
 
-- eBPF tools: GPU jobs per process (i915 / xe), NPU activity (`intel_vpu`), CPU stacks behind device submissions
+- eBPF tools for the NPU (`intel_vpu`) and the `xe` driver, and CPU stacks behind device submissions
 - energy per token (RAPL) and memory bandwidth during inference
 - NVIDIA in the cloud: CPU-to-GPU flamegraph (uprobe + CUPTI)
 - Prometheus exporter and Grafana dashboard
