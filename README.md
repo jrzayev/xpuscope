@@ -2,7 +2,7 @@
 
 LLM inference on every accelerator of one machine (CPU, Intel iGPU, Intel NPU, and NVIDIA GPU in the cloud), and eBPF tools that show what the kernel drivers do while the model runs.
 
-Work in progress. So far: the inference side on an Intel Core Ultra machine (a model quantized from its original weights, measured on CPU, GPU and NPU with OpenVINO and on CPU and GPU with PyTorch), and the first bpftrace tools for the `i915` driver.
+Work in progress. So far: the inference side on an Intel Core Ultra machine (a model quantized from its original weights, measured on CPU, GPU and NPU with OpenVINO and on CPU and GPU with PyTorch), and bpftrace tools for the `i915` and `xe` GPU drivers.
 
 ## Tested on
 
@@ -204,13 +204,15 @@ What this shows:
 
 ## eBPF tools
 
-bpftrace scripts for the `i915` driver. They run until `Ctrl-C` and work on a stock Debian kernel, without `CONFIG_DRM_I915_LOW_LEVEL_TRACEPOINTS`.
+bpftrace scripts for the `i915` and `xe` drivers. They run until `Ctrl-C` and work on a stock Debian kernel. `CONFIG_DRM_I915_LOW_LEVEL_TRACEPOINTS` is not needed, and it would not help to separate waiting from work: on a kernel built with it, `i915_request_in` fires for every job, but `i915_request_out` never does on this GPU.
 
-| Script | Question it answers |
-|---|---|
-| `bpftrace/intel_i915.bt` | Which process sends jobs to the GPU, how many, and how long each takes from submission to completion |
-| `bpftrace/gem_sizes.bt` | Which GPU buffers `ovms` holds, by size |
-| `bpftrace/drm_vblank.bt` | How regular the vblank signal of each monitor is |
+| Script | Driver | Question it answers |
+|---|---|---|
+| `bpftrace/intel_i915.bt` | `i915` | Which process sends jobs to the GPU, how many, and how long each takes from submission to completion |
+| `bpftrace/gem_sizes.bt` | `i915` | Which GPU buffers `ovms` holds, by size |
+| `bpftrace/drm_vblank.bt` | any | How regular the vblank signal of each monitor is |
+| `bpftrace/drm_scheduler.bt` | `xe` | How long each job waits in the kernel queue, and how long it is on the GPU (graphics only, see below) |
+| `bpftrace/xe_wait.bt` | `xe` | How long each process waits for GPU results |
 
 ```bash
 sudo bpftrace bpftrace/intel_i915.bt
@@ -267,13 +269,40 @@ PyTorch submits every operation separately, but this is not the main reason it i
 
 No visible effect: the model runs on the compute engine, the desktop on the render engine. A heavy 3D load was not tested. The vblank interval cannot answer this question, because vblank is the clock of the monitor and keeps ticking even when no new frame arrives.
 
+### The same GPU with the `xe` driver
+
+`xe` is the newer Intel GPU driver. To try it for one boot, add these parameters to the `linux` line in GRUB (`7d67` is the device ID of this iGPU):
+
+```
+i915.force_probe=!7d67 xe.force_probe=7d67
+```
+
+Same kernel, same model, five 100-token answers from the inference server:
+
+| | `i915` | `xe` |
+|---|---|---|
+| answer, best | 4.66 s | 4.65 s |
+| answer, average | 5.06 s | 4.75 s |
+| CPU time of the server per answer | 3.63 s | 3.67 s |
+| GPU memory | 3.51 GB | 2.84 GB |
+
+The speed is the same within the noise. The memory is not: `xe` needs 0.67 GB less for the same model.
+
+**A scheduler trace misses the LLM.** `xe` uses the DRM scheduler, so its tracepoints work here. For the desktop they give plausible times. For the LLM, `drm_scheduler.bt` reports about 9 us per job, while the driver counts seconds of work on the compute engine. The completion event arrives right after submission: `xe_sched_job_set_error` fires about once per token, which fits the driver marking long-running compute jobs as having no kernel fence. The program waits for the result itself, through `xe_wait_user_fence_ioctl`, and `xe_wait.bt` measures that:
+
+```
+@wait_us[ovms, 3945]: count 218, average 9605, total 2094089
+```
+
+**Waiting costs CPU.** The server uses about 3.6 s of CPU time for an answer of 4.7 s, although the GPU does the computation. A CPU profile on `i915` puts 270 of 271 samples in one thread, and 204 of them at one address in a loop that also calls `sched_yield`: the thread spins until the GPU is done.
+
 ## Known noise
 
 Every OpenVINO start prints a `hwloc` warning (`intersection without inclusion ... linux:sysfs:cluster`). The hwloc version inside OpenVINO misreads the hybrid Arrow Lake CPU topology and ignores it. It doesn't affect the GPU or NPU. `HWLOC_HIDE_ERRORS=2` hides it.
 
 ## Roadmap
 
-- eBPF tools for the NPU (`intel_vpu`) and the `xe` driver, and CPU stacks behind device submissions
+- eBPF tools for the NPU (`intel_vpu`), and CPU stacks behind device submissions
 - energy per token (RAPL) and memory bandwidth during inference
 - NVIDIA in the cloud: CPU-to-GPU flamegraph (uprobe + CUPTI)
 - Prometheus exporter and Grafana dashboard

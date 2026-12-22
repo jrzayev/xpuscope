@@ -1,0 +1,48 @@
+#!/usr/bin/env bpftrace
+
+// Created by Javid Rzayev
+
+BEGIN
+{
+    printf("Tracing DRM Scheduler... Hit Ctrl-C to end.\n");
+}
+
+tracepoint:gpu_scheduler:drm_sched_job
+{
+    @proc_name[args.fence] = comm;
+    @pid_id[args.fence] = pid;
+    @start[args.fence] = nsecs;
+}
+
+tracepoint:gpu_scheduler:drm_run_job
+{
+    $f = args.fence;
+
+    if (@start[$f]) {
+        $us = (nsecs - @start[$f]) / 1000;
+        @queue_us[@proc_name[$f], @pid_id[$f]] = stats($us);
+        @queue_hist[@proc_name[$f], @pid_id[$f]] = hist($us);
+        @start[$f] = nsecs;
+    }
+}
+
+tracepoint:gpu_scheduler:drm_sched_process_job
+{
+    $f = args.fence;
+    if (@start[$f]) {
+        $us = (nsecs - @start[$f]) / 1000;
+        @gpu_us[@proc_name[$f], @pid_id[$f]] = stats($us);
+        @gpu_hist[@proc_name[$f], @pid_id[$f]] = hist($us);
+
+        delete(@start[$f]);
+        delete(@proc_name[$f]);
+        delete(@pid_id[$f]);
+    }
+}
+
+END
+{
+    clear(@start);
+    clear(@proc_name);
+    clear(@pid_id);
+}
