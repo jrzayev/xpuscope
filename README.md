@@ -2,7 +2,7 @@
 
 LLM inference on every accelerator of one machine (CPU, Intel iGPU, Intel NPU, and NVIDIA GPU in the cloud), and eBPF tools that show what the kernel drivers do while the model runs.
 
-Work in progress. So far: the inference side on an Intel Core Ultra machine (a model quantized from its original weights, measured on CPU, GPU and NPU with OpenVINO and on CPU and GPU with PyTorch), and bpftrace tools for the `i915` and `xe` GPU drivers.
+Work in progress. So far: the inference side on an Intel Core Ultra machine (a model quantized from its original weights, measured on CPU, GPU and NPU with OpenVINO and on CPU and GPU with PyTorch), and bpftrace tools for the `i915` and `xe` GPU drivers and the `intel_vpu` NPU driver.
 
 ## Tested on
 
@@ -118,6 +118,7 @@ python3 -m venv .venv/torch
 | `-m`, `--message` | the prompt |
 | `-rc`, `--repeat_count` | how many times to generate in the same process (default 1) |
 | `-mp`, `--model_path` | path to the model folder |
+| `-pl`, `--max_prompt_len` | `run.py` on the NPU only: the length the prompt is padded to (OpenVINO default 1024) |
 | `-dt`, `--dtype` | `run_torch.py` only: `bf16`, `fp16` or `fp32` (default `bf16`) |
 
 The model is loaded once, then each run generates up to 100 tokens.
@@ -197,14 +198,14 @@ What this shows:
 - **Compile caches matter.** The GPU compute runtime keeps compiled kernels in `~/.cache/neo_compiler_cache`, the NPU driver keeps compiled models in `~/.cache/ze_intel_npu_cache`. The second load is roughly 2 to 3 times faster.
 - **PyTorch compiles GPU kernels on first use**, not during load. The first fp16 run spent about 36 s on that before the first token.
 - **CPU** pays for its first run only. Measure at least two runs in one process.
-- **NPU** keeps a ~2.6 s first token on every run. It runs with fixed shapes, so the prompt is padded to a fixed length and prefill always processes all of it. It is the slowest here, but these numbers show speed only: energy per token is not measured yet.
+- **NPU** keeps a ~2.6 s first token on every run. It runs with fixed shapes, so the prompt is padded to a fixed length and prefill always processes all of it. With a shorter limit the first token drops to 0.3 s, see [Why the first token is slow](#why-the-first-token-is-slow-on-the-npu). It is the slowest here, but these numbers show speed only: energy per token is not measured yet.
 - **The best INT4 variant depends on the device.** On the NPU, group-wise raises the first token from 2.6 s to 4.8 s, so channel-wise is the better choice there. The asymmetric model is the fastest on the GPU and the slowest on the CPU. Answer quality was not compared.
 - **INT4 with OpenVINO is about 5 times faster than the original in PyTorch on the same CPU.** The weights read for every token are about 3.5 times smaller.
 - **PyTorch is slow on this iGPU**: slower than on the CPU, and equally slow with bf16 and fp16, so the data type is not the reason. OpenVINO reaches 21 tok/s on the same GPU. See [PyTorch and OpenVINO on the same GPU](#pytorch-and-openvino-on-the-same-gpu).
 
 ## eBPF tools
 
-bpftrace scripts for the `i915` and `xe` drivers. They run until `Ctrl-C` and work on a stock Debian kernel. `CONFIG_DRM_I915_LOW_LEVEL_TRACEPOINTS` is not needed, and it would not help to separate waiting from work: on a kernel built with it, `i915_request_in` fires for every job, but `i915_request_out` never does on this GPU.
+bpftrace scripts for the `i915`, `xe` and `intel_vpu` drivers. They run until `Ctrl-C` and work on a stock Debian kernel. `CONFIG_DRM_I915_LOW_LEVEL_TRACEPOINTS` is not needed, and it would not help to separate waiting from work: on a kernel built with it, `i915_request_in` fires for every job, but `i915_request_out` never does on this GPU.
 
 | Script | Driver | Question it answers |
 |---|---|---|
@@ -213,6 +214,8 @@ bpftrace scripts for the `i915` and `xe` drivers. They run until `Ctrl-C` and wo
 | `bpftrace/drm_vblank.bt` | any | How regular the vblank signal of each monitor is |
 | `bpftrace/drm_scheduler.bt` | `xe` | How long each job waits in the kernel queue, and how long it is on the GPU (graphics only, see below) |
 | `bpftrace/xe_wait.bt` | `xe` | How long each process waits for GPU results |
+| `bpftrace/trace_npu.bt` | `intel_vpu` | Which driver functions are called most often |
+| `bpftrace/npu_wait.bt` | `intel_vpu` | How long each process spends submitting NPU jobs and waiting for them |
 
 ```bash
 sudo bpftrace bpftrace/intel_i915.bt
@@ -296,13 +299,48 @@ The speed is the same within the noise. The memory is not: `xe` needs 0.67 GB le
 
 **Waiting costs CPU.** The server uses about 3.6 s of CPU time for an answer of 4.7 s, although the GPU does the computation. A CPU profile on `i915` puts 270 of 271 samples in one thread, and 204 of them at one address in a loop that also calls `sched_yield`: the thread spins until the GPU is done.
 
+### What the NPU does for one token
+
+The `intel_vpu` driver has no tracepoints in kernel 6.12, so these tools use kernel functions. The path of one job:
+
+| Level | Call |
+|---|---|
+| Level Zero | `zeCommandQueueExecuteCommandLists` |
+| kernel | `ivpu_submit_ioctl`: puts the job into a queue in shared memory and rings a doorbell register |
+| Level Zero | `zeFenceHostSynchronize` |
+| kernel | `ivpu_bo_wait_ioctl`: sleeps until the job is done |
+| NPU | interrupt with an IPC message, `ivpu_ipc_irq_handler` |
+
+For a 100-token answer each of the two Level Zero calls and the two ioctls runs exactly 3800 times:
+
+- **38 jobs per token.** The model has 36 layers, so the NPU gets about one job per layer. OpenVINO sends the GPU the whole model as one job.
+- **The round trips are cheap.** The process waits for the NPU 94% of the time; submitting takes 3%.
+- One job per token takes 8 to 16 ms, the others mostly 1 to 2 ms. This fits the output layer, which is 389 MB in INT8 against about 50 MB for a normal layer.
+- **Creating a buffer is not the expensive part.** `ivpu_bo_create_ioctl` takes about 2 us. The pages are mapped for the NPU when a buffer is first used, in `ivpu_bo_bind`: about 1,430 slow calls out of 170,000 add up to 190 ms. This is most of the difference between the first and the second answer.
+
+### Why the first token is slow on the NPU
+
+Prefill also takes 38 jobs, but about 70 ms each instead of about 2 ms. The prompt here is 14 tokens long; the NPU processes it padded to `MAX_PROMPT_LEN`:
+
+| `MAX_PROMPT_LEN` | first token | throughput |
+|---|---|---|
+| 1024 (default) | 2573 ms | 14.1 tok/s |
+| 256 | 552 ms | 13.9 tok/s |
+| 128 | 294 ms | 13.8 tok/s |
+
+```bash
+.venv/xpu/bin/python3 run.py -d NPU -m "What is OpenVINO?" -rc 3 -mp models/qwen3-4b-int4-cw -pl 128
+```
+
+The generation speed does not change. The price is the maximum length of the prompt, and each length is compiled once: the first load with a new length takes longer.
+
 ## Known noise
 
 Every OpenVINO start prints a `hwloc` warning (`intersection without inclusion ... linux:sysfs:cluster`). The hwloc version inside OpenVINO misreads the hybrid Arrow Lake CPU topology and ignores it. It doesn't affect the GPU or NPU. `HWLOC_HIDE_ERRORS=2` hides it.
 
 ## Roadmap
 
-- eBPF tools for the NPU (`intel_vpu`), and CPU stacks behind device submissions
+- CPU stacks behind device submissions
 - energy per token (RAPL) and memory bandwidth during inference
 - NVIDIA in the cloud: CPU-to-GPU flamegraph (uprobe + CUPTI)
 - Prometheus exporter and Grafana dashboard

@@ -1,0 +1,19 @@
+#!/usr/bin/env bpftrace
+
+// Created by Javid Rzayev
+
+BEGIN
+{
+    printf("Tracing NPU... Hit Ctrl-C to end.\n");
+}
+
+kprobe:ivpu_*
+{
+    @calls[func] = count();
+}
+
+END
+{
+    print(@calls, 20);
+    clear(@calls);
+}

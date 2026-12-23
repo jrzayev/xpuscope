@@ -1,0 +1,42 @@
+#!/usr/bin/env bpftrace
+
+// Created by Javid Rzayev
+
+BEGIN
+{
+    printf("Tracing NPU submits and waits... Hit Ctrl-C to end.\n");
+}
+
+fentry:intel_vpu:ivpu_submit_ioctl
+{
+    @submits[tid] = nsecs;
+}
+
+fexit:intel_vpu:ivpu_submit_ioctl
+/@submits[tid]/
+{
+    $dur_us = (nsecs - @submits[tid]) / 1000;
+    @submit_hist[comm, pid] = hist($dur_us);
+    @submit_us[comm, pid] = stats($dur_us);
+    delete(@submits, (tid));
+}
+
+fentry:intel_vpu:ivpu_bo_wait_ioctl
+{
+    @waits[tid] = nsecs;
+}
+
+fexit:intel_vpu:ivpu_bo_wait_ioctl
+/@waits[tid]/
+{
+    $dur_us = (nsecs - @waits[tid]) / 1000;
+    @wait_hist[comm, pid] = hist($dur_us);
+    @wait_us[comm, pid] = stats($dur_us);
+    delete(@waits, (tid));
+}
+
+END
+{
+    clear(@submits);
+    clear(@waits);
+}
