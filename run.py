@@ -46,7 +46,7 @@ if __name__ == "__main__":
     parser.add_argument('-rc', '--repeat_count', default=1, type=int,
         help="Count repeating generation (default 1)")
     parser.add_argument('-mp', '--model_path', required=True, help="Model full path")
-    parser.add_argument('-pl', '--max_prompt_len', default=0, type=int, help="Max promt lenght")
+    parser.add_argument('-pl', '--max_prompt_len', default=0, type=int, help="Max prompt length")
     args = parser.parse_args()
     res = benchmark(args.device, args.message, args.repeat_count, args.model_path, args.max_prompt_len)
     print_results(res)

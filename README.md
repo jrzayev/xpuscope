@@ -133,11 +133,12 @@ python3 -m venv .venv/torch
 .venv/torch/bin/python3 run_torch.py -d xpu -m "What is OpenVINO?" -rc 3 -mp models/qwen3-4b-orig --dtype bf16
 ```
 
-On NVIDIA the script is the same, with the default PyTorch build and `-d cuda`:
+On NVIDIA the script is the same, with the default PyTorch build and `-d cuda`. `scripts/install.sh` is for the Intel machine only, so the model is downloaded separately:
 
 ```bash
 python3 -m venv .venv/torch
 .venv/torch/bin/pip install torch transformers accelerate
+.venv/torch/bin/hf download Qwen/Qwen3-4B-Instruct-2507 --local-dir models/qwen3-4b-orig
 .venv/torch/bin/python3 run_torch.py -d cuda -m "What is OpenVINO?" -rc 3 -mp models/qwen3-4b-orig --dtype bf16
 ```
 

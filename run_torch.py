@@ -36,6 +36,8 @@ def benchmark(device, message, repeat_count, model_path, dtype):
 
     if device == "xpu":
         torch.xpu.synchronize()
+    elif device == "cuda":
+        torch.cuda.synchronize()
 
     load_time = time.monotonic_ns() - start
 
