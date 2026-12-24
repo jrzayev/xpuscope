@@ -1,0 +1,95 @@
+Attaching 6 probes...
+Tracing nvidia via uprobe... Hit Ctrl-C to end.
+16:44:59 @launches: 0
+@ioctl: 0
+@isr: 0
+16:45:00 @launches: 0
+@ioctl: 0
+@isr: 0
+16:45:01 @launches: 0
+@ioctl: 0
+@isr: 0
+16:45:02 @launches: 0
+@ioctl: 0
+@isr: 0
+16:45:03 @launches: 0
+@ioctl: 0
+@isr: 0
+16:45:04 @launches: 0
+@ioctl: 0
+@isr: 0
+16:45:05 @launches: 0
+@ioctl: 0
+@isr: 0
+16:45:06 @launches: 0
+@ioctl: 0
+@isr: 0
+16:45:07 @launches: 0
+@ioctl: 0
+@isr: 0
+16:45:08 @launches: 0
+@ioctl: 213
+@isr: 0
+16:45:09 @launches: 0
+@ioctl: 130
+@isr: 0
+16:45:10 @launches: 15296
+@ioctl: 1
+@isr: 0
+16:45:11 @launches: 18164
+@ioctl: 0
+@isr: 0
+16:45:12 @launches: 18164
+@ioctl: 0
+@isr: 0
+16:45:13 @launches: 18164
+@ioctl: 0
+@isr: 0
+16:45:14 @launches: 18164
+@ioctl: 0
+@isr: 0
+16:45:15 @launches: 18164
+@ioctl: 0
+@isr: 0
+16:45:16 @launches: 17686
+@ioctl: 0
+@isr: 0
+16:45:17 @launches: 17686
+@ioctl: 0
+@isr: 0
+16:45:18 @launches: 17686
+@ioctl: 0
+@isr: 0
+16:45:19 @launches: 14818
+@ioctl: 0
+@isr: 0
+16:45:20 @launches: 0
+@ioctl: 0
+@isr: 0
+16:45:21 @launches: 0
+@ioctl: 0
+@isr: 0
+16:45:22 @launches: 0
+@ioctl: 0
+@isr: 0
+16:45:23 @launches: 0
+@ioctl: 0
+@isr: 0
+16:45:24 @launches: 0
+@ioctl: 0
+@isr: 0
+16:45:25 @launches: 0
+@ioctl: 0
+@isr: 0
+16:45:26 @launches: 0
+@ioctl: 0
+@isr: 0
+16:45:27 @launches: 0
+@ioctl: 0
+@isr: 0
+16:45:28 @launches: 0
+@ioctl: 0
+@isr: 0
+@ioctl: 0
+@isr: 0
+@launches: 0

@@ -2,3 +2,6 @@
 /models/**
 /deps/**
 temp.bt
+terraform/.terraform/
+*.tfstate*
+*.tfvars

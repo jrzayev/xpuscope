@@ -94,8 +94,8 @@ def print_results(res):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="A simple command-line application.")
-    parser.add_argument('-d', '--device', required=True, choices=["xpu", "cpu"],
-        help="Select device (xpu or cpu)")
+    parser.add_argument('-d', '--device', required=True, choices=["xpu", "cpu", "cuda"],
+        help="Select device (xpu, cpu or cuda)")
     parser.add_argument('-m', '--message', required=True, help="Your message")
     parser.add_argument('-rc', '--repeat_count', default=1, type=int,
         help="Count repeating generation (default 1)")

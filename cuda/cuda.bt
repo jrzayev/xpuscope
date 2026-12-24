@@ -1,0 +1,29 @@
+#!/usr/bin/env bpftrace
+
+// Created by Javid Rzayev
+
+config = { max_map_keys = 65536 }
+
+BEGIN
+{
+    printf("Tracing libxpu_inject.so via uprobe... Hit Ctrl-C to end.\n");
+}
+
+uprobe:/usr/local/cuda-12.9/lib64/libcudart.so.12:cudaLaunchKernel
+{
+    @pending[tid] = ustack();
+}
+
+uprobe:/home/jr-free/xpu/libxpu_inject.so:xpu_launch
+{
+    @launches = count();
+    @stack[arg0] = @pending[tid];
+    delete(@pending[tid]);
+}
+
+uprobe:/home/jr-free/xpu/libxpu_inject.so:xpu_done
+{
+    @done = count();
+    @ns[@stack[arg0], str(arg2)] = sum(arg1);
+    delete(@stack[arg0]);
+}

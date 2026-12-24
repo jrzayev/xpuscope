@@ -1,0 +1,34 @@
+// Created by Javid Rzayev
+
+BEGIN
+{
+    printf("Tracing nvidia via uprobe... Hit Ctrl-C to end.\n");
+}
+
+uprobe:/usr/local/cuda-12.9/lib64/libcudart.so.12:cudaLaunchKernel
+{
+    @launches = count();
+}
+
+kprobe:nvidia_unlocked_ioctl
+/comm == "runcu"/
+{
+    @ioctl = count();
+}
+
+kprobe:nvidia_isr, kprobe:nvidia_isr_msix
+{
+    @isr = count();
+}
+
+interval:s:1
+{
+    time("%H:%M:%S ");
+    print(@launches);
+    print(@ioctl);
+    print(@isr);
+
+    clear(@launches);
+    clear(@ioctl);
+    clear(@isr);
+}
