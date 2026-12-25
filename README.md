@@ -150,6 +150,8 @@ python3 -m venv .venv/torch
 | `-mp`, `--model_path` | path to the model folder |
 | `-pl`, `--max_prompt_len` | `run.py` on the NPU only: the length the prompt is padded to (OpenVINO default 1024) |
 | `-dt`, `--dtype` | `run_torch.py` only: `bf16`, `fp16` or `fp32` (default `bf16`) |
+| `-e`, `--energy` | `run.py` only: also print joules, watts and joules per token |
+| `-lp`, `--low_power` | `run.py` on the GPU only: the CPU sleeps while it waits for the GPU (`GPU_QUEUE_THROTTLE=LOW`) |
 
 The model is loaded once, then each run generates up to 100 tokens.
 
@@ -158,6 +160,12 @@ load: 2.80 s
 run 1: first token 150 ms, throughput 21.3 tok/s
 run 2: first token 135 ms, throughput 21.4 tok/s
 run 3: first token 134 ms, throughput 21.4 tok/s
+```
+
+`-e` reads the energy counter of the processor (RAPL), which only root can read by default. This opens it until the next reboot:
+
+```bash
+sudo chmod a+r /sys/class/powercap/intel-rapl:0/energy_uj
 ```
 
 ## Inference server
@@ -229,11 +237,43 @@ What this shows:
 - **Compile caches matter.** The GPU compute runtime keeps compiled kernels in `~/.cache/neo_compiler_cache`, the NPU driver keeps compiled models in `~/.cache/ze_intel_npu_cache`. The second load is roughly 2 to 3 times faster.
 - **PyTorch compiles GPU kernels on first use**, not during load. The first fp16 run spent about 36 s on that before the first token.
 - **CPU** pays for its first run only. Measure at least two runs in one process.
-- **NPU** keeps a ~2.6 s first token on every run. It runs with fixed shapes, so the prompt is padded to a fixed length and prefill always processes all of it. With a shorter limit the first token drops to 0.3 s, see [Why the first token is slow](#why-the-first-token-is-slow-on-the-npu). It is the slowest here, but these numbers show speed only: energy per token is not measured yet.
+- **NPU** keeps a ~2.6 s first token on every run. It runs with fixed shapes, so the prompt is padded to a fixed length and prefill always processes all of it. With a shorter limit the first token drops to 0.3 s, see [Why the first token is slow](#why-the-first-token-is-slow-on-the-npu). It is the slowest here, but it needs the least energy per token, see [Energy per answer](#energy-per-answer).
 - **The best INT4 variant depends on the device.** On the NPU, group-wise raises the first token from 2.6 s to 4.8 s, so channel-wise is the better choice there. The asymmetric model is the fastest on the GPU and the slowest on the CPU. Answer quality was not compared.
 - **INT4 with OpenVINO is about 5 times faster than the original in PyTorch on the same CPU.** The weights read for every token are about 3.5 times smaller.
 - **PyTorch is slow on this iGPU**: slower than on the CPU, and equally slow with bf16 and fp16, so the data type is not the reason. OpenVINO reaches 21 tok/s on the same GPU. See [PyTorch and OpenVINO on the same GPU](#pytorch-and-openvino-on-the-same-gpu).
 - **The L4 is 5 times faster than the CPU here, but it is idle a third of the time.** While PyTorch generates, `nvidia-smi` shows 68% utilization at the maximum clock and 66 to 68 W of 72 W, so the power limit is not the reason. Without the gaps the same work would give about 27 tok/s. The memory bandwidth (300 GB/s for 8 GB of weights per token) allows about 37 tok/s. The GPU probably waits for Python to launch the next operation; this is not verified yet.
+
+### Energy per answer
+
+One 100-token answer, INT4 channel-wise. The energy is that of the whole processor package (CPU, iGPU and NPU), without the RAM modules and the power supply. The idle desktop takes 8.8 W; the last column is the energy above that.
+
+| Device | power | energy per answer | above idle, per token |
+|---|---|---|---|
+| CPU | 82 W | 400 J | 3.56 J |
+| GPU | 24 W | 116 J | 0.73 J |
+| NPU, default prompt length | 15 W | 141 J | 0.56 J |
+| NPU, `-pl 128` | 14 W | 102 J | 0.37 J |
+
+- **CPU and GPU have the same speed, but the CPU needs 3.5 times the energy.** Tokens per second alone do not show this.
+- **The NPU needs the least energy, but only with a short prompt length.** With the default of 1024 it spends 2.6 s on padding and loses to the GPU.
+- A third of what the GPU run adds to the idle power is CPU cores that wait for the GPU. See [Waiting in a loop costs energy](#waiting-in-a-loop-costs-energy).
+
+### Memory bandwidth
+
+Measured with the counters of the memory controller, for all devices together:
+
+```bash
+sudo perf stat -a -e uncore_imc_free_running/data_read/,uncore_imc_free_running/data_write/ sleep 10
+```
+
+| | read from RAM | throughput |
+|---|---|---|
+| idle desktop | 2.9 GB/s | |
+| GPU | 50.1 GB/s | ~21 tok/s |
+| GPU and CPU at the same time | 69.9 GB/s | GPU ~17, CPU ~13 tok/s |
+
+- **The model reads its weights once per token and almost nothing else.** Tokens per second times the size of the weights gives 47 GB/s, the counters show 47.2 GB/s above idle.
+- **The GPU alone does not use up the RAM bandwidth.** The two modules can deliver 89.6 GB/s in theory, and with a second model running the total rises to 70 GB/s. What limits a single device is still open.
 
 ## eBPF tools
 
@@ -243,6 +283,7 @@ bpftrace scripts for the `i915`, `xe` and `intel_vpu` drivers and for CUDA progr
 |---|---|---|
 | `bpftrace/intel_i915.bt` | `i915` | Which process sends jobs to the GPU, how many, and how long each takes from submission to completion |
 | `bpftrace/gem_sizes.bt` | `i915` | Which GPU buffers `ovms` holds, by size |
+| `bpftrace/i915_wait.bt` | `i915` | How long each process sleeps in the kernel while it waits for the GPU |
 | `bpftrace/drm_vblank.bt` | any | How regular the vblank signal of each monitor is |
 | `bpftrace/drm_scheduler.bt` | `xe` | How long each job waits in the kernel queue, and how long it is on the GPU (graphics only, see below) |
 | `bpftrace/xe_wait.bt` | `xe` | How long each process waits for GPU results |
@@ -295,6 +336,26 @@ Why exactly 10 layers have a second buffer is not known yet.
 
 PyTorch submits every operation separately, but this is not the main reason it is slow: the GPU is busy about 90% of the time. The time goes into the computation itself. oneDNN runs 253 matrix multiplications per token with its optimized `jit:gemm` implementation, not a reference fallback. Why they are slow here is still open.
 
+### Waiting in a loop costs energy
+
+While the GPU computes a token, the program waits for about 42 ms. By default it spends most of this time in a loop on the CPU. `i915_wait.bt` measures how long it really sleeps, in `i915_gem_wait_ioctl`, for three 100-token answers:
+
+| | default | `-lp` |
+|---|---|---|
+| sleeping in the kernel, total | 4.1 s | 12.6 s |
+| sleeping, per token | ~14 ms | ~42 ms |
+
+`-lp` sets the OpenVINO option `GPU_QUEUE_THROTTLE` to `LOW`, and the thread goes to sleep at once. The effect, average of nine answers:
+
+| | default | `-lp` |
+|---|---|---|
+| CPU cores | 6.2 W | 2.3 W |
+| whole processor | 24.1 W | 20.3 W |
+| energy per answer | 119 J | 103 J |
+| throughput | 20.8 tok/s | 20.6 tok/s |
+
+**14% less energy at the same speed.** A loop is useful when the wait takes microseconds; here it takes tens of milliseconds. The power of the parts comes from `perf stat -a -e power/energy-pkg/,power/energy-cores/,power/energy-gpu/`.
+
 ### Does the LLM disturb the desktop?
 
 `vkcube` for 10 seconds on a 60 Hz monitor, counting new frames with the `intel_pipe_update_end` tracepoint:
@@ -331,7 +392,7 @@ The speed is the same within the noise. The memory is not: `xe` needs 0.67 GB le
 @wait_us[ovms, 3945]: count 218, average 9605, total 2094089
 ```
 
-**Waiting costs CPU.** The server uses about 3.6 s of CPU time for an answer of 4.7 s, although the GPU does the computation. A CPU profile on `i915` puts 270 of 271 samples in one thread, and 204 of them at one address in a loop that also calls `sched_yield`: the thread spins until the GPU is done.
+**Waiting costs CPU.** The server uses about 3.6 s of CPU time for an answer of 4.7 s, although the GPU does the computation. A CPU profile on `i915` puts 270 of 271 samples in one thread, and 204 of them at one address in a loop that also calls `sched_yield`: the thread spins until the GPU is done. On `i915` this can be turned off, see [Waiting in a loop costs energy](#waiting-in-a-loop-costs-energy).
 
 ### What the NPU does for one token
 
@@ -425,7 +486,7 @@ XPU_HOLD=1 CUDA_INJECTION64_PATH=/path/to/libxpu_inject.so \
 `XPU_HOLD=1` keeps the finished program alive for 30 seconds. Stop bpftrace in this time: it resolves the function names when it prints, and that needs the process. Then draw the graph with `flamegraph.pl` from [FlameGraph](https://github.com/brendangregg/FlameGraph):
 
 ```bash
-awk -f folded.awk stacks.txt > qwen.folded
+python3 folded.py < stacks.txt > qwen.folded
 flamegraph.pl --title "Qwen3-0.6B on NVIDIA L4" --countname us qwen.folded > qwen.svg
 ```
 
@@ -451,10 +512,12 @@ Every OpenVINO start prints a `hwloc` warning (`intersection without inclusion .
 ## Roadmap
 
 - CPU stacks behind device submissions on Intel
-- energy per token (RAPL) and memory bandwidth during inference
+- what limits a single device to about 47 GB/s
+- GPU and NPU tools in Go with cilium/ebpf
 - why the L4 is idle a third of the time with PyTorch
-- Prometheus exporter and Grafana dashboard
+- Prometheus exporter (with energy per token) and Grafana dashboard
 
 ## Authorship
 
-All code in this repository was written by me, except `cuda/xpu_inject.c` and `cuda/folded.awk`, which were written by Claude AI. It is still evolving, so you may run into a bug or two. The README files were written with the help of Claude AI, to present the information accurately and in correct English.
+All code in this repository was written by me: the idea, the design and the implementation are mine.
+The README files were written with the help of Claude AI.

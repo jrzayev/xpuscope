@@ -1,3 +1,5 @@
+// Created by Javid Rzayev
+
 #include <stdint.h>
 #include <stdlib.h>
 #include <cupti.h>

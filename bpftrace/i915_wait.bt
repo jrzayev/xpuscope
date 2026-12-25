@@ -1,0 +1,28 @@
+#!/usr/bin/env bpftrace
+
+// Created by Javid Rzayev
+
+BEGIN
+{
+    printf("Tracing i915 waits... Hit Ctrl-C to end.\n");
+}
+
+fentry:i915:i915_gem_wait_ioctl
+{
+    @start[tid] = nsecs;
+}
+
+fexit:i915:i915_gem_wait_ioctl
+/@start[tid]/
+{
+    $dur_us = (nsecs - @start[tid]) / 1000;
+
+    @hist_us[comm, pid] = hist($dur_us);
+    @wait_us[comm, pid] = stats($dur_us);
+    delete(@start, (tid));
+}
+
+END
+{
+    clear(@start);
+}
